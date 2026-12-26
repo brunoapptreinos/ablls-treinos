@@ -146,6 +146,74 @@ const app=document.getElementById('app');
 let treino=null,conjunto=null,ordem=[],pos=0,primeiras=[],travado=false,som=false,memTimer=null;
 let quadro=null,errosQuadro=0,ampliavel={emoji:'🧠',texto:''};
 function embaralhar(a){a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+/* Randomização (Bruno 2026-12-26): a cada abertura do conjunto, a ordem dos
+   estímulos e a posição da resposta certa mudam de verdade — nunca igual à
+   ordem do cadastro nem à abertura anterior neste aparelho (localStorage),
+   primeiro estímulo diferente do da abertura anterior, e posição da certa
+   balanceada entre as posições, sem repetir a da pergunta anterior (com 2
+   opções, sem 3 iguais seguidas, para não virar alternância previsível).
+   O arranjo das opções é sorteado uma vez por abertura: voltar/avançar
+   página não muda a posição no meio do conjunto. */
+const _ultimaRand={};
+function _lerRand(k){try{return localStorage.getItem('treino-rand:'+k)}catch(e){return _ultimaRand[k]||null}}
+function _gravarRand(k,v){_ultimaRand[k]=v;try{localStorage.setItem('treino-rand:'+k,v)}catch(e){}}
+function embaralharIndices(n,chave){
+  if(n<2)return [...Array(n).keys()];
+  if(n===2){/* só há 2 ordens: alterna, nunca repete a abertura anterior */
+    const p=_lerRand(chave)==='1,0'?[0,1]:[1,0];_gravarRand(chave,p.join(','));return p;}
+  const ident=[...Array(n).keys()].join(','),ultima=_lerRand(chave);
+  const ultimoPrimeiro=ultima?parseInt(ultima.split(',')[0]):-1;
+  let p=embaralhar([...Array(n).keys()]);
+  for(let k=0;k<200;k++){
+    const s=p.join(',');
+    if(s!==ident&&s!==ultima&&(n<3||p[0]!==ultimoPrimeiro))break;
+    p=embaralhar(p);
+  }
+  _gravarRand(chave,p.join(','));return p;
+}
+function embaralharDiferente(a,chave){
+  return embaralharIndices(a.length,chave).map(i=>a[i]);
+}
+let _opsProntas={};
+function prepararOpcoes(){
+  _opsProntas={};if(!conjunto||!conjunto.itens)return;
+  const contagem={};let posAnterior=-1,conjAnterior='',corrida=0;
+  ordem.forEach(idx=>{
+    const it=conjunto.itens[idx];if(!it)return;
+    const ops=it.opcoes||[];if(ops.length<2)return;
+    const certas=ops.map((o,i)=>o.ok?i:-1).filter(i=>i>=0);
+    let arr=null;
+    for(let tent=0;tent<200&&!arr;tent++){
+      if(certas.length===1){
+        const n=ops.length;contagem[n]=contagem[n]||Array(n).fill(0);
+        let alvos=[...Array(n).keys()];
+        if(n>=3&&posAnterior>=0&&posAnterior<n)alvos=alvos.filter(x=>x!==posAnterior);
+        if(n===2&&corrida>=2)alvos=alvos.filter(x=>x!==posAnterior);
+        const min=Math.min(...alvos.map(x=>contagem[n][x]));
+        alvos=alvos.filter(x=>contagem[n][x]===min);
+        const alvo=alvos[Math.floor(Math.random()*alvos.length)];
+        const erradas=embaralhar(ops.filter(o=>!o.ok));
+        arr=[];let e=0;
+        for(let i=0;i<n;i++)arr.push(i===alvo?ops[certas[0]]:erradas[e++]);
+        arr._alvo=alvo;
+      }else{
+        const cand=embaralhar(ops);
+        const conj=cand.map((o,i)=>o.ok?i:-1).filter(i=>i>=0).join(',');
+        if(certas.length>1&&conj===conjAnterior&&tent<50)continue;
+        cand._alvo=-1;cand._conj=conj;arr=cand;
+      }
+    }
+    if(arr._alvo>=0){const n=ops.length;contagem[n][arr._alvo]++;
+      corrida=arr._alvo===posAnterior?corrida+1:1;posAnterior=arr._alvo;conjAnterior='';}
+    else{conjAnterior=arr._conj||'';posAnterior=-1;corrida=0;}
+    _opsProntas[idx]=arr;
+  });
+}
+function opcoesDoItem(it){
+  const idx=conjunto&&conjunto.itens?conjunto.itens.indexOf(it):-1;
+  return (idx>=0&&_opsProntas[idx])||embaralhar(it.opcoes||[]);
+}
+
 function beep(ok){if(!som)return;try{const c=new (window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=ok?880:220;g.gain.setValueAtTime(.15,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.35);o.start();o.stop(c.currentTime+.36)}catch(e){}}
 function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function rota(){
@@ -169,14 +237,16 @@ function conjuntos(){
   app.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{location.hash=treino.slug+'/'+b.dataset.o});
 }
 function comecar(){
-  ordem=embaralhar(conjunto.itens.map((_,i)=>i));pos=0;primeiras=[];travado=false;errosQuadro=0;quadro=null;
+  ordem=embaralharIndices(conjunto.itens.length,treino.slug+'/'+conjunto.ordem);
+  pos=0;primeiras=[];travado=false;errosQuadro=0;quadro=null;prepararOpcoes();
+  const _ch=treino.slug+'/'+conjunto.ordem;
   const q=conjunto.quadro;
   if(q){
-    if(q.tipo==='grupos')quadro={pool:embaralhar(q.itens),sel:null,postos:{}};
-    if(q.tipo==='pares')quadro={tiles:embaralhar(q.pares.flatMap((p,i)=>p.map(t=>({t,par:i})))),sel:null,feitos:new Set()};
-    if(q.tipo==='ordem'){let a=embaralhar(q.itens);if(a.every((v,i)=>v===q.itens[i]))a=embaralhar(q.itens);quadro={lista:a,sel:null,conferido:false}}
-    if(q.tipo==='ligar')quadro={pool:embaralhar(q.itens.map((t,i)=>({t,i}))),sel:null,postos:{}};
-    if(q.tipo==='rotulos')quadro={pool:embaralhar(q.lugares.map(l=>l[1])),sel:null,postos:{}};
+    if(q.tipo==='grupos')quadro={pool:embaralharDiferente(q.itens,_ch+'/pool'),grupos:embaralharDiferente(q.grupos,_ch+'/grupos'),sel:null,postos:{}};
+    if(q.tipo==='pares'){const _tiles=q.pares.flatMap((p,i)=>p.map(t=>({t,par:i})));let _t=embaralharDiferente(_tiles,_ch+'/pares');for(let k=0;k<100&&_t.some((x,i)=>i>0&&x.par===_t[i-1].par);k++)_t=embaralhar(_tiles);quadro={tiles:_t,sel:null,feitos:new Set()}}
+    if(q.tipo==='ordem')quadro={lista:embaralharDiferente(q.itens,_ch+'/lista'),sel:null,conferido:false};
+    if(q.tipo==='ligar')quadro={pool:embaralharDiferente(q.itens.map((t,i)=>({t,i})),_ch+'/pool'),sel:null,postos:{}};
+    if(q.tipo==='rotulos')quadro={pool:embaralharDiferente(q.lugares.map(l=>l[1]),_ch+'/pool'),lugares:embaralharDiferente(q.lugares,_ch+'/lugares'),sel:null,postos:{}};
   }
   mostrar();
 }
@@ -214,7 +284,7 @@ function mostrar(){
   if(conjunto.mecanica==='cartas')return mostrarCarta();
   const it=itemAtual(),total=ordem.length;
   ampliavel={emoji:it.emoji,texto:it.cena};
-  const ops=embaralhar(it.opcoes);
+  const ops=opcoesDoItem(it);
   app.innerHTML=`
   <header><div id="titulo">${esc(treino.nome)} · Conjunto ${conjunto.ordem}</div>
   <div id="prog">${pos+1} / ${total}</div>
@@ -266,7 +336,7 @@ function mostrarQuadro(){
   if(q.tipo==='grupos'){
     const restantes=quadro.pool.filter(it=>!quadro.postos[it.t]);
     corpo=`<div class="pool">${restantes.map(it=>`<button class="chip ${quadro.sel===it.t?'sel':''}" data-chip="${esc(it.t)}">${esc(it.t)}</button>`).join('')||'✓'}</div>
-    <div class="grupos">${q.grupos.map(g=>`<div class="grupo" data-grupo="${esc(g)}"><h3>${esc(g)}</h3>
+    <div class="grupos">${(quadro.grupos||q.grupos).map(g=>`<div class="grupo" data-grupo="${esc(g)}"><h3>${esc(g)}</h3>
       <div class="dentro">${Object.entries(quadro.postos).filter(([,v])=>v===g).map(([t])=>`<span>${esc(t)}</span>`).join('')}</div></div>`).join('')}</div>`;
   }else if(q.tipo==='pares'){
     corpo=`<div class="grade">${quadro.tiles.map((tl,i)=>`<button class="tile ${quadro.sel===i?'sel':''} ${quadro.feitos.has(i)?'sumiu certa':''}" data-tile="${i}" ${quadro.feitos.has(i)?'disabled':''}>${esc(tl.t)}</button>`).join('')}</div>`;
@@ -280,7 +350,7 @@ function mostrarQuadro(){
   }else if(q.tipo==='rotulos'){
     const restantes=quadro.pool.filter(l=>!quadro.postos[l]);
     corpo=`<div class="pool">${restantes.map(l=>`<button class="chip ${quadro.sel===l?'sel':''}" data-chip="${esc(l)}">📌 ${esc(l)}</button>`).join('')||'✓'}</div>
-    <div class="grade">${q.lugares.map(([e,l])=>`<button class="tile ${quadro.postos[l]?'certa':''}" data-lugar="${esc(l)}">${esc(e)}${quadro.postos[l]?'<br>📌 '+esc(l):''}</button>`).join('')}</div>`;
+    <div class="grade">${(quadro.lugares||q.lugares).map(([e,l])=>`<button class="tile ${quadro.postos[l]?'certa':''}" data-lugar="${esc(l)}">${esc(e)}${quadro.postos[l]?'<br>📌 '+esc(l):''}</button>`).join('')}</div>`;
   }
   app.innerHTML=cabecalho(Object.keys(quadro.postos||{}).length+(quadro.feitos?quadro.feitos.size/2:0),
       q.tipo==='pares'?q.pares.length:(q.itens?q.itens.length:q.lugares.length))
